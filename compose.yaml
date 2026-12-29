@@ -1,0 +1,10 @@
+services:
+  # Generates the PO tokens that some YouTube clients need
+  pot-provider:
+    # Keep in step with bgutil-ytdlp-pot-provider in pyproject.toml
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    restart: unless-stopped
+    ports:
+      # Localhost only: this server has no authentication
+      - "127.0.0.1:4416:4416"
