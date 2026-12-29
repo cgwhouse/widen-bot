@@ -2,7 +2,8 @@
 
 A simple, self-hosted music bot for Discord.
 
-**Under construction:** WidenBot is being rewritten in Python and can't play music yet.
+**Under construction:** WidenBot is being rewritten in Python. For now it can only play one
+test track.
 
 ## Development setup
 
@@ -10,6 +11,7 @@ You need:
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the right
   Python version and all Python dependencies for you
+- [ffmpeg](https://ffmpeg.org/download.html), which processes the audio
 - [Docker](https://docs.docker.com/engine/install/), which runs the helper described under
   [YouTube](#youtube)
 
@@ -26,13 +28,15 @@ You need:
    cp .env.example .env
    ```
 
-5. Start the bot:
+5. Start the [YouTube helper](#youtube) and the bot:
 
    ```bash
+   docker compose up -d
    uv run --env-file .env widenbot
    ```
 
-Type `/ping` in your server to check that it responds. Press Ctrl+C to stop the bot.
+Type `/ping` in your server to check that it responds. Join a voice channel and type `/play`
+to hear the test track, or `/leave` to stop it. Press Ctrl+C to stop the bot.
 
 ## YouTube
 

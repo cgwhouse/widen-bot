@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 #   stream for the first few seconds, while a real viewer would be watching an ad.
 CLIENTS = ("web_music", "default")
 
+# yt-dlp reports an ad wait for these too, but their streams work without it
+NO_WAIT_CLIENTS = ("web_music",)
+
 DEFAULT_POT_PROVIDER_URL = "http://127.0.0.1:4416"
 
 
@@ -38,7 +41,7 @@ class Track:
     stream_url: str
     # Must be sent with every request for stream_url
     http_headers: dict[str, str]
-    # Unix time from which YouTube promises to serve the stream
+    # Unix time from which YouTube will serve the stream, or 0 for immediately
     available_at: float
     size_bytes: int | None
     client: str
@@ -59,7 +62,9 @@ def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
             title=info["title"],
             stream_url=info["url"],
             http_headers=info["http_headers"],
-            available_at=info.get("available_at") or 0,
+            available_at=(
+                0 if client in NO_WAIT_CLIENTS else info.get("available_at") or 0
+            ),
             size_bytes=info.get("filesize"),
             client=client,
         )
