@@ -1,17 +1,6 @@
-# Contains user secrets, manually managed
-/config.json
+# Python
+.venv/
+__pycache__/
 
-# vs code and Emacs LSP cache
-/.vscode
-/.cache
-
-# Environment variables
-src/.env
-
-# .NET
-src/bin
-src/obj
-
-# Lavalink server
-src/application.yml
-src/plugins/*.jar
+# Tool caches
+.ruff_cache/
