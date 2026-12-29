@@ -1,6 +1,12 @@
+# Secrets
+.env
+
 # Python
 .venv/
 __pycache__/
 
 # Tool caches
 .ruff_cache/
+
+# Editors
+/.vscode
