@@ -1,0 +1,8 @@
+# gitleaks finds many kinds of secrets, but has no rule for Discord bot tokens
+[extend]
+useDefault = true
+
+[[rules]]
+id = "discord-bot-token"
+description = "Discord bot token"
+regex = '''\b[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}'''

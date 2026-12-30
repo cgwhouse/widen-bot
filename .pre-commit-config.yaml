@@ -1,0 +1,33 @@
+# Runs on every commit. Set up once per clone with: uv run prek install
+repos:
+  # These use the versions in uv.lock, so hooks and manual runs always agree
+  - repo: local
+    hooks:
+      - id: uv-lock
+        name: check uv.lock is up to date
+        language: system
+        entry: uv lock --check
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: ruff-check
+        name: lint and fix
+        language: system
+        entry: uv run ruff check --fix
+        types: [python]
+      - id: ruff-format
+        name: format
+        language: system
+        entry: uv run ruff format
+        types: [python]
+      - id: ty
+        name: type check
+        language: system
+        entry: uv run ty check
+        types: [python]
+        pass_filenames: false
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        name: look for secrets
