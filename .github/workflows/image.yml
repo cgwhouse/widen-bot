@@ -1,0 +1,70 @@
+name: Image
+
+on:
+  push:
+    branches: [main, rewrite]
+
+permissions:
+  contents: read
+  packages: write
+
+# If pushes come quickly, publish them in order
+concurrency:
+  group: image-${{ github.ref }}
+
+env:
+  IMAGE: ghcr.io/cgwhouse/widen-bot
+  REGISTRY_USER: ${{ github.actor }}
+  REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  # Each version is built on its own kind of machine, which is much faster than emulation
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: >
+          docker build --tag "$IMAGE:$TAG"
+          --label "org.opencontainers.image.source=https://github.com/cgwhouse/widen-bot" .
+
+      # Things that could be missing or broken on one kind of machine only
+      - name: Test
+        run: |
+          docker run --rm "$IMAGE:$TAG" python -c "
+          import davey, widenbot.bot
+          davey.DaveSession(1, 1, 2).get_serialized_key_package()"
+          docker run --rm "$IMAGE:$TAG" deno --version
+          docker run --rm "$IMAGE:$TAG" ffmpeg -version
+
+      - name: Publish
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          docker push "$IMAGE:$TAG"
+
+  # Joins both versions under one name, so Docker picks the right one by itself
+  combine:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BRANCH: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Publish
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          docker buildx imagetools create --tag "$IMAGE:$BRANCH" "$IMAGE:$SHA-amd64" "$IMAGE:$SHA-arm64"
