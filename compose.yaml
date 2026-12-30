@@ -1,5 +1,7 @@
 services:
   bot:
+    # Published by GitHub. Add --build to use your local code instead.
+    image: ghcr.io/cgwhouse/widen-bot:rewrite
     build: .
     init: true
     restart: unless-stopped
