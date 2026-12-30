@@ -9,4 +9,5 @@ __pycache__/
 .ruff_cache/
 
 # Editors
-/.vscode
+/.vscode/*
+!/.vscode/extensions.json
