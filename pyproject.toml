@@ -19,11 +19,7 @@ requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
-dev = [
-    "prek>=0.6.2",
-    "ruff>=0.17.8",
-    "ty>=1.5.0",
-]
+dev = ["prek>=0.6.2", "ruff>=0.17.8", "ty>=1.5.0"]
 
 [tool.uv]
 # discord.py 2.7.1 plays silence with davey 0.2. Remove this once a release includes
