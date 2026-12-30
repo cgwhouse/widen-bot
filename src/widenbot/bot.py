@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import shlex
-import time
 
 import discord
 from discord import app_commands
@@ -72,7 +71,6 @@ async def play(interaction: discord.Interaction) -> None:
     try:
         # yt-dlp blocks, so run it in a thread to keep the bot responsive
         track = await asyncio.to_thread(find_track, TEST_TRACK_URL)
-        await asyncio.sleep(max(0, track.available_at - time.time()))
 
         # Someone may have used /leave while we were waiting
         if not voice.is_connected():

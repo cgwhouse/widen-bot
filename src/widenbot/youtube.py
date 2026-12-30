@@ -19,14 +19,13 @@ import yt_dlp
 
 logger = logging.getLogger(__name__)
 
-# The YouTube apps that yt-dlp can imitate, in the order we try them.
-# - web_music needs a PO token, but its streams start immediately.
-# - default is yt-dlp's own choice. It works without a token, but YouTube refuses the
-#   stream for the first few seconds, while a real viewer would be watching an ad.
-CLIENTS = ("web_music", "default")
-
-# yt-dlp reports an ad wait for these too, but their streams work without it
-NO_WAIT_CLIENTS = ("web_music",)
+# The YouTube apps that yt-dlp can imitate, in the order we try them. YouTube changes what
+# each one can do without warning, so find_track checks every stream before using it.
+# - visionos starts within a second or two, but its streams are refused about a third of the
+#   time. That's random and quick to detect, so it's worth a second try.
+# - default is yt-dlp's own choice. It's reliable, but makes us wait a few seconds.
+# - mweb needs a PO token, and usually only has a small video with sound.
+CLIENTS = ("visionos", "visionos", "default", "mweb")
 
 DEFAULT_POT_PROVIDER_URL = "http://127.0.0.1:4416"
 
@@ -41,14 +40,14 @@ class Track:
     stream_url: str
     # Must be sent with every request for stream_url
     http_headers: dict[str, str]
-    # Unix time from which YouTube will serve the stream, or 0 for immediately
-    available_at: float
-    size_bytes: int | None
     client: str
 
 
 def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
-    """Looks up a video. Takes a few seconds and blocks, so don't call it from async code."""
+    """Finds a stream for a video and checks that YouTube will serve all of it.
+
+    Takes up to 10 seconds or so and blocks, so don't call it from async code.
+    """
     for client in clients:
         try:
             with yt_dlp.YoutubeDL(_options(client)) as ydl:
@@ -58,24 +57,47 @@ def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
             logger.warning("YouTube client %s couldn't load %s", client, url)
             continue
 
-        return Track(
+        track = Track(
             title=info["title"],
             stream_url=info["url"],
             http_headers=info["http_headers"],
-            available_at=(
-                0 if client in NO_WAIT_CLIENTS else info.get("available_at") or 0
-            ),
-            size_bytes=info.get("filesize"),
             client=client,
         )
+        try:
+            _verify(track, info.get("available_at") or 0, info.get("filesize"))
+        except OSError as error:
+            logger.warning(
+                "YouTube client %s refused to stream %s: %s", client, url, error
+            )
+            continue
 
-    raise YouTubeError(f"No YouTube client could load {url}")
+        return track
+
+    raise YouTubeError(f"No YouTube client could play {url}")
+
+
+def _verify(track: Track, available_at: float, size_bytes: int | None) -> None:
+    """Raises OSError if YouTube refuses to serve the start or end of the stream."""
+    # YouTube can refuse a stream for the first few seconds, while a viewer would see an ad.
+    # It often opens earlier than promised, so keep trying until then.
+    while True:
+        try:
+            _fetch(track, 0)
+            break
+        except urllib.error.HTTPError:
+            if time.time() > available_at:
+                raise
+            time.sleep(0.5)
+
+    # Without a valid PO token, some clients serve the first minute and refuse the rest
+    if size_bytes:
+        _fetch(track, max(size_bytes - 65536, 0))
 
 
 def _options(client: str) -> dict[str, Any]:
     options: dict[str, Any] = {
-        # Audio only. If a client has none, we want the next client, not a video stream
-        "format": "bestaudio[acodec=opus]/bestaudio",
+        # Format 18 is a small video with sound, for clients that have no audio-only streams
+        "format": "bestaudio[acodec=opus]/bestaudio/18",
         "noplaylist": True,
         "socket_timeout": 15,
         "logger": logger,
@@ -107,25 +129,8 @@ def _check(url: str, clients: tuple[str, ...]) -> None:
     started = time.monotonic()
     track = find_track(url, clients)
     print(f"Found:  {track.title}")
-    print(f"Client: {track.client} ({time.monotonic() - started:.1f}s lookup)")
-
-    try:
-        _fetch(track, 0)
-        print("Start:  OK immediately")
-    except urllib.error.HTTPError:
-        wait = track.available_at - time.time()
-        if wait <= 0:
-            raise
-        time.sleep(wait + 1)
-        _fetch(track, 0)
-        print(f"Start:  OK after waiting {wait + 1:.1f}s")
-
-    # Some clients serve the start of a track and then refuse the rest
-    if track.size_bytes:
-        _fetch(track, max(track.size_bytes - 65536, 0))
-        print("End:    OK")
-    else:
-        print("End:    not checked, YouTube didn't give a size")
+    print(f"Client: {track.client}")
+    print(f"Stream: OK, ready to play after {time.monotonic() - started:.1f}s")
 
 
 def main() -> None:
@@ -140,7 +145,7 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING)
     try:
         _check(args.url, (args.client,) if args.client else CLIENTS)
-    except (YouTubeError, OSError) as error:
+    except YouTubeError as error:
         sys.exit(f"FAILED: {error}")
 
 
