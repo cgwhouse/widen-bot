@@ -1,0 +1,7 @@
+# Ignore everything except what the Dockerfile copies, so secrets can't end up in the image
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+**/__pycache__

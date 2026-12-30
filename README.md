@@ -31,12 +31,25 @@ You need:
 5. Start the [YouTube helper](#youtube) and the bot:
 
    ```bash
-   docker compose up -d
+   docker compose up -d pot-provider
    uv run --env-file .env widenbot
    ```
 
 Type `/ping` in your server to check that it responds. Join a voice channel and type `/play`
 to hear the test track, or `/leave` to stop it. Press Ctrl+C to stop the bot.
+
+## Running in Docker
+
+This runs the bot and the YouTube helper together. You need Docker and a `.env` file from
+the steps above, but not uv or ffmpeg.
+
+```bash
+docker compose up -d --build   # start, or update after changing the code
+docker compose logs -f bot     # watch the logs
+docker compose down            # stop
+```
+
+Don't run the bot in Docker and with `uv run` at the same time, or both will answer.
 
 ## YouTube
 
@@ -44,7 +57,7 @@ YouTube tries to block bots, so WidenBot uses a small helper that generates the 
 YouTube expects. Start it with:
 
 ```bash
-docker compose up -d
+docker compose up -d pot-provider
 ```
 
 To test YouTube access without Discord:
@@ -70,7 +83,7 @@ account. **YouTube may ban that account, so use a throwaway one.**
    [yt-dlp's instructions](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
 2. Save the file outside this repository. Anyone who has it can use the account.
 3. Set `YOUTUBE_COOKIES_FILE` in `.env` to its full path. `yt-dlp` updates the file, so it
-   must be writable.
+   must be writable. This doesn't work in Docker yet.
 
 ## Code checks
 
