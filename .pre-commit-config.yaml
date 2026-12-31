@@ -25,6 +25,12 @@ repos:
         entry: uv run ty check
         types: [python]
         pass_filenames: false
+      - id: pytest
+        name: test
+        language: system
+        entry: uv run pytest --quiet
+        types: [python]
+        pass_filenames: false
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1

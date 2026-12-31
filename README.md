@@ -87,8 +87,8 @@ account. **YouTube may ban that account, so use a throwaway one.**
 
 ## Code checks
 
-Set up the Git hooks once after cloning. They format, lint and type check your code and look
-for secrets each time you commit:
+Set up the Git hooks once after cloning. They format, lint, type check and test your code,
+and look for secrets, each time you commit:
 
 ```bash
 uv run prek install
