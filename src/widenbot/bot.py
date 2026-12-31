@@ -9,15 +9,16 @@ from widenbot.youtube import Track, YouTubeError, find_track
 
 logger = logging.getLogger(__name__)
 
-# Two Friends - Big Bootie Mix, Vol. 11
-TEST_TRACK_URL = "https://www.youtube.com/watch?v=zK6oOJ1wz8k"
-
 VOLUME = 0.25
 
 
 class WidenBot(discord.Client):
     def __init__(self) -> None:
-        super().__init__(intents=discord.Intents.default())
+        super().__init__(
+            intents=discord.Intents.default(),
+            # Video titles can contain anything, including @everyone
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(ping)
         self.tree.add_command(play)
@@ -38,9 +39,10 @@ async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(f"Pong! ({latency_ms} ms)")
 
 
-@app_commands.command(description="Plays a test track in your voice channel")
+@app_commands.command(description="Plays a song from YouTube in your voice channel")
+@app_commands.describe(query="A YouTube link, or words to search for")
 @app_commands.guild_only()
-async def play(interaction: discord.Interaction) -> None:
+async def play(interaction: discord.Interaction, query: str) -> None:
     member = interaction.user
     if (
         not isinstance(member, discord.Member)
@@ -51,6 +53,7 @@ async def play(interaction: discord.Interaction) -> None:
             "Join a voice channel first.", ephemeral=True
         )
         return
+    channel = member.voice.channel
 
     if member.guild.voice_client:
         await interaction.response.send_message(
@@ -58,33 +61,33 @@ async def play(interaction: discord.Interaction) -> None:
         )
         return
 
-    # Discord wants a response within 3 seconds, and this will take longer
+    # Discord wants a response within 3 seconds, and this can take longer
     await interaction.response.defer()
 
     try:
-        voice = await member.voice.channel.connect(timeout=15, self_deaf=True)
-    except TimeoutError, discord.ClientException:
-        logger.exception("Couldn't join the voice channel")
-        await interaction.followup.send("I couldn't join your voice channel.")
+        # yt-dlp blocks, so run it in a thread to keep the bot responsive
+        track = await asyncio.to_thread(find_track, query)
+    except YouTubeError as error:
+        logger.warning("Couldn't find a track for %r: %s", query, error)
+        await _fail(interaction, str(error))
         return
 
     try:
-        # yt-dlp blocks, so run it in a thread to keep the bot responsive
-        track = await asyncio.to_thread(find_track, TEST_TRACK_URL)
-
-        # Someone may have used /leave while we were waiting
-        if not voice.is_connected():
-            await interaction.followup.send("Stopped before the track started.")
-            return
-
-        _start_playing(voice, track)
-    except YouTubeError, discord.ClientException:
-        logger.exception("Couldn't play %s", TEST_TRACK_URL)
-        await _disconnect(voice)
-        await interaction.followup.send("I couldn't play that track.")
+        voice = await channel.connect(timeout=15, self_deaf=True)
+    except TimeoutError, discord.ClientException:
+        logger.exception("Couldn't join the voice channel")
+        await _fail(interaction, "I couldn't join your voice channel.")
         return
 
-    await interaction.followup.send(f"Playing: {track.title}")
+    try:
+        _start_playing(voice, track)
+    except discord.ClientException:
+        logger.exception("Couldn't play %s", track.url)
+        await _disconnect(voice)
+        await _fail(interaction, "Something went wrong when I tried to play that.")
+        return
+
+    await interaction.followup.send(f"Playing: {track.title}\n{track.url}")
 
 
 @app_commands.command(description="Stops playing and leaves the voice channel")
@@ -101,6 +104,12 @@ async def leave(interaction: discord.Interaction) -> None:
     await interaction.response.defer(ephemeral=True)
     await voice.disconnect(force=False)
     await interaction.delete_original_response()
+
+
+async def _fail(interaction: discord.Interaction, message: str) -> None:
+    """Replaces the public "thinking" message with an error only the user can see."""
+    await interaction.delete_original_response()
+    await interaction.followup.send(message, ephemeral=True)
 
 
 def _start_playing(voice: discord.VoiceClient, track: Track) -> None:

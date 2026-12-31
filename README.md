@@ -2,8 +2,8 @@
 
 A simple, self-hosted music bot for Discord.
 
-**Under construction:** WidenBot is being rewritten in Python. For now it can only play one
-test track.
+**Under construction:** WidenBot is being rewritten in Python. For now it plays one
+song at a time.
 
 ## Development setup
 
@@ -36,7 +36,7 @@ You need:
    ```
 
 Type `/ping` in your server to check that it responds. Join a voice channel and type `/play`
-to hear the test track, or `/leave` to stop it. Press Ctrl+C to stop the bot.
+with a YouTube link or search words, or `/leave` to stop. Press Ctrl+C to stop the bot.
 
 ## Running in Docker
 

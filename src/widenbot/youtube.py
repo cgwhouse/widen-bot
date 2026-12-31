@@ -1,8 +1,8 @@
-"""Turns YouTube links into audio streams.
+"""Turns YouTube links and searches into audio streams.
 
 Run this file directly to test YouTube access without Discord:
 
-    uv run python -m widenbot.youtube <url>
+    uv run python -m widenbot.youtube <link or search words>
 """
 
 import argparse
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import yt_dlp
+from yt_dlp.extractor.youtube import YoutubeIE
 
 logger = logging.getLogger(__name__)
 
@@ -31,23 +32,25 @@ DEFAULT_POT_PROVIDER_URL = "http://127.0.0.1:4416"
 
 
 class YouTubeError(Exception):
-    """YouTube wouldn't give us a playable stream."""
+    """We couldn't get a track. The message is written for the person who asked for it."""
 
 
 @dataclass(frozen=True)
 class Track:
     title: str
+    url: str
     stream_url: str
     # Must be sent with every request for stream_url
     http_headers: dict[str, str]
     client: str
 
 
-def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
-    """Finds a stream for a video and checks that YouTube will serve all of it.
+def find_track(query: str, clients: tuple[str, ...] = CLIENTS) -> Track:
+    """Finds a stream for a link or search, and checks that YouTube will serve all of it.
 
     Takes up to 10 seconds or so and blocks, so don't call it from async code.
     """
+    url = _find_video(query)
     for client in clients:
         try:
             with yt_dlp.YoutubeDL(_options(client)) as ydl:
@@ -59,6 +62,7 @@ def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
 
         track = Track(
             title=info["title"],
+            url=url,
             stream_url=info["url"],
             http_headers=info["http_headers"],
             client=client,
@@ -73,7 +77,37 @@ def find_track(url: str, clients: tuple[str, ...] = CLIENTS) -> Track:
 
         return track
 
-    raise YouTubeError(f"No YouTube client could play {url}")
+    logger.error("No YouTube client could play %s", url)
+    raise YouTubeError("YouTube wouldn't let me play that video.")
+
+
+def _find_video(query: str) -> str:
+    """Returns the address of the video that a link or search refers to."""
+    # People put links in <> to stop Discord from showing a preview
+    query = query.strip().strip("<>").strip()
+    if not query:
+        raise YouTubeError(
+            "Tell me what to play: a YouTube link, or words to search for."
+        )
+
+    # Only the video ID is kept from a link. Otherwise, anyone in the server could make the
+    # bot open any address, including ones on its own network.
+    if query.lower().startswith(("http://", "https://")):
+        video_id = YoutubeIE.get_temp_id(query)
+        if not video_id:
+            raise YouTubeError("I can only play links to YouTube videos.")
+        return f"https://www.youtube.com/watch?v={video_id}"
+
+    options = {"extract_flat": True, "socket_timeout": 15, "logger": logger}
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            results = ydl.extract_info(f"ytsearch1:{query}", download=False)["entries"]
+    except yt_dlp.utils.DownloadError as error:
+        raise YouTubeError("YouTube's search isn't working right now.") from error
+
+    if not results:
+        raise YouTubeError("I couldn't find anything on YouTube for that.")
+    return results[0]["url"]
 
 
 def _verify(track: Track, available_at: float, size_bytes: int | None) -> None:
@@ -125,17 +159,17 @@ def _fetch(track: Track, start: int, length: int = 65536) -> None:
         response.read()
 
 
-def _check(url: str, clients: tuple[str, ...]) -> None:
+def _check(query: str, clients: tuple[str, ...]) -> None:
     started = time.monotonic()
-    track = find_track(url, clients)
-    print(f"Found:  {track.title}")
+    track = find_track(query, clients)
+    print(f"Found:  {track.title} ({track.url})")
     print(f"Client: {track.client}")
     print(f"Stream: OK, ready to play after {time.monotonic() - started:.1f}s")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test YouTube access without Discord.")
-    parser.add_argument("url")
+    parser.add_argument("query", help="YouTube link, or search words in quotes")
     parser.add_argument("--client", help="only try this YouTube client")
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show yt-dlp's output"
@@ -144,7 +178,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING)
     try:
-        _check(args.url, (args.client,) if args.client else CLIENTS)
+        _check(args.query, (args.client,) if args.client else CLIENTS)
     except YouTubeError as error:
         sys.exit(f"FAILED: {error}")
 
