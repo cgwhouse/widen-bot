@@ -1,15 +1,14 @@
 import asyncio
 import logging
-import shlex
+from collections import defaultdict
 
 import discord
 from discord import app_commands
 
-from widenbot.youtube import Track, YouTubeError, find_track
+from widenbot.player import Player
+from widenbot.youtube import YouTubeError, find_song
 
 logger = logging.getLogger(__name__)
-
-VOLUME = 0.25
 
 
 class WidenBot(discord.Client):
@@ -39,7 +38,7 @@ async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(f"Pong! ({latency_ms} ms)")
 
 
-@app_commands.command(description="Plays a song from YouTube in your voice channel")
+@app_commands.command(description="Plays a song from YouTube, or adds it to the queue")
 @app_commands.describe(query="A YouTube link, or words to search for")
 @app_commands.guild_only()
 async def play(interaction: discord.Interaction, query: str) -> None:
@@ -55,9 +54,11 @@ async def play(interaction: discord.Interaction, query: str) -> None:
         return
     channel = member.voice.channel
 
-    if member.guild.voice_client:
+    player = member.guild.voice_client
+    if isinstance(player, Player) and player.channel != channel:
         await interaction.response.send_message(
-            "I'm already in a voice channel. Use /leave first.", ephemeral=True
+            f"I'm in {player.channel.mention}. Join me there to add songs.",
+            ephemeral=True,
         )
         return
 
@@ -65,32 +66,27 @@ async def play(interaction: discord.Interaction, query: str) -> None:
     await interaction.response.defer()
 
     try:
-        # yt-dlp blocks, so run it in a thread to keep the bot responsive
-        track = await asyncio.to_thread(find_track, query)
+        # Searching blocks, so run it in a thread to keep the bot responsive
+        song = await asyncio.to_thread(find_song, query)
     except YouTubeError as error:
-        logger.warning("Couldn't find a track for %r: %s", query, error)
+        logger.warning("Couldn't find a song for %r: %s", query, error)
         await _fail(interaction, str(error))
         return
 
     try:
-        voice = await channel.connect(timeout=15, self_deaf=True)
-    except TimeoutError, discord.ClientException:
+        player = await _join(channel)
+    except TimeoutError, discord.DiscordException:
         logger.exception("Couldn't join the voice channel")
         await _fail(interaction, "I couldn't join your voice channel.")
         return
 
-    try:
-        _start_playing(voice, track)
-    except discord.ClientException:
-        logger.exception("Couldn't play %s", track.url)
-        await _disconnect(voice)
-        await _fail(interaction, "Something went wrong when I tried to play that.")
-        return
-
-    await interaction.followup.send(f"Playing: {track.title}\n{track.url}")
+    if isinstance(interaction.channel, discord.abc.Messageable):
+        player.text_channel = interaction.channel
+    action = "Playing" if player.add(song) else "Added to queue"
+    await interaction.followup.send(f"{action}: {song.title}\n{song.url}")
 
 
-@app_commands.command(description="Stops playing and leaves the voice channel")
+@app_commands.command(description="Stops playing, clears the queue and leaves")
 @app_commands.guild_only()
 async def leave(interaction: discord.Interaction) -> None:
     voice = interaction.guild.voice_client if interaction.guild else None
@@ -106,45 +102,20 @@ async def leave(interaction: discord.Interaction) -> None:
     await interaction.delete_original_response()
 
 
+# One per server, so that two people using /play at once don't both make the bot join
+_join_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+async def _join(channel: discord.VoiceChannel | discord.StageChannel) -> Player:
+    """Joins a voice channel, or returns the player if we're already in this server."""
+    async with _join_locks[channel.guild.id]:
+        player = channel.guild.voice_client
+        if isinstance(player, Player):
+            return player
+        return await channel.connect(cls=Player, timeout=15, self_deaf=True)
+
+
 async def _fail(interaction: discord.Interaction, message: str) -> None:
     """Replaces the public "thinking" message with an error only the user can see."""
     await interaction.delete_original_response()
     await interaction.followup.send(message, ephemeral=True)
-
-
-def _start_playing(voice: discord.VoiceClient, track: Track) -> None:
-    loop = asyncio.get_running_loop()
-
-    def on_finished(error: Exception | None) -> None:
-        # discord.py calls this from its audio thread, so hand over to the bot's event loop
-        if error:
-            logger.error("Playback of %s failed: %s", track.title, error)
-        else:
-            logger.info("Finished playing %s", track.title)
-        asyncio.run_coroutine_threadsafe(_disconnect(voice), loop)
-
-    voice.play(_create_audio(track), after=on_finished)
-    logger.info("Playing %s", track.title)
-
-
-def _create_audio(track: Track) -> discord.FFmpegOpusAudio:
-    """Starts ffmpeg, which downloads the stream, sets the volume and encodes for Discord."""
-    headers = "".join(
-        f"{name}: {value}\r\n" for name, value in track.http_headers.items()
-    )
-    return discord.FFmpegOpusAudio(
-        track.stream_url,
-        # Long streams get dropped now and then, so let ffmpeg reconnect
-        before_options=(
-            f"-headers {shlex.quote(headers)}"
-            " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-        ),
-        # By default ffmpeg hands over audio in 1 second blocks, which stutters at the start.
-        # 20000 microseconds is one Discord packet.
-        options=f"-vn -filter:a volume={VOLUME} -page_duration 20000",
-    )
-
-
-async def _disconnect(voice: discord.VoiceClient) -> None:
-    if voice.is_connected():
-        await voice.disconnect()

@@ -2,8 +2,8 @@
 
 A simple, self-hosted music bot for Discord.
 
-**Under construction:** WidenBot is being rewritten in Python. For now it plays one
-song at a time.
+**Under construction:** WidenBot is being rewritten in Python. It plays songs from
+YouTube, with a basic queue.
 
 ## Development setup
 

@@ -1,4 +1,4 @@
-"""Turns YouTube links and searches into audio streams.
+"""Finds songs on YouTube, and audio streams for them.
 
 Run this file directly to test YouTube access without Discord:
 
@@ -6,11 +6,13 @@ Run this file directly to test YouTube access without Discord:
 """
 
 import argparse
+import json
 import logging
 import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -18,10 +20,12 @@ from typing import Any
 import yt_dlp
 from yt_dlp.extractor.youtube import YoutubeIE
 
+from widenbot.song_queue import Song
+
 logger = logging.getLogger(__name__)
 
 # The YouTube apps that yt-dlp can imitate, in the order we try them. YouTube changes what
-# each one can do without warning, so find_track checks every stream before using it.
+# each one can do without warning, so find_stream checks every stream before using it.
 # - visionos starts within a second or two, but its streams are refused about a third of the
 #   time. That's random and quick to detect, so it's worth a second try.
 # - default is yt-dlp's own choice. It's reliable, but makes us wait a few seconds.
@@ -32,57 +36,19 @@ DEFAULT_POT_PROVIDER_URL = "http://127.0.0.1:4416"
 
 
 class YouTubeError(Exception):
-    """We couldn't get a track. The message is written for the person who asked for it."""
+    """Something went wrong. The message is written for the person who asked for the song."""
 
 
 @dataclass(frozen=True)
-class Track:
-    title: str
+class Stream:
     url: str
-    stream_url: str
-    # Must be sent with every request for stream_url
+    # Must be sent with every request for the url
     http_headers: dict[str, str]
     client: str
 
 
-def find_track(query: str, clients: tuple[str, ...] = CLIENTS) -> Track:
-    """Finds a stream for a link or search, and checks that YouTube will serve all of it.
-
-    Takes up to 10 seconds or so and blocks, so don't call it from async code.
-    """
-    url = _find_video(query)
-    for client in clients:
-        try:
-            with yt_dlp.YoutubeDL(_options(client)) as ydl:
-                info: dict[str, Any] = ydl.extract_info(url, download=False)
-        except yt_dlp.utils.DownloadError:
-            # yt-dlp has already logged the reason
-            logger.warning("YouTube client %s couldn't load %s", client, url)
-            continue
-
-        track = Track(
-            title=info["title"],
-            url=url,
-            stream_url=info["url"],
-            http_headers=info["http_headers"],
-            client=client,
-        )
-        try:
-            _verify(track, info.get("available_at") or 0, info.get("filesize"))
-        except OSError as error:
-            logger.warning(
-                "YouTube client %s refused to stream %s: %s", client, url, error
-            )
-            continue
-
-        return track
-
-    logger.error("No YouTube client could play %s", url)
-    raise YouTubeError("YouTube wouldn't let me play that video.")
-
-
-def _find_video(query: str) -> str:
-    """Returns the address of the video that a link or search refers to."""
+def find_song(query: str) -> Song:
+    """Finds the video that a link or search refers to. Blocks for about a second."""
     # People put links in <> to stop Discord from showing a preview
     query = query.strip().strip("<>").strip()
     if not query:
@@ -90,13 +56,9 @@ def _find_video(query: str) -> str:
             "Tell me what to play: a YouTube link, or words to search for."
         )
 
-    # Only the video ID is kept from a link. Otherwise, anyone in the server could make the
-    # bot open any address, including ones on its own network.
     if query.lower().startswith(("http://", "https://")):
-        video_id = YoutubeIE.get_temp_id(query)
-        if not video_id:
-            raise YouTubeError("I can only play links to YouTube videos.")
-        return f"https://www.youtube.com/watch?v={video_id}"
+        url = _clean_link(query)
+        return Song(title=_find_title(url), url=url)
 
     options = {"extract_flat": True, "socket_timeout": 15, "logger": logger}
     try:
@@ -107,16 +69,76 @@ def _find_video(query: str) -> str:
 
     if not results:
         raise YouTubeError("I couldn't find anything on YouTube for that.")
-    return results[0]["url"]
+    return Song(title=results[0]["title"], url=results[0]["url"])
 
 
-def _verify(track: Track, available_at: float, size_bytes: int | None) -> None:
+def _clean_link(link: str) -> str:
+    """Keeps only the video ID from a link.
+
+    Otherwise, anyone in the server could make the bot open any address, including ones on
+    its own network.
+    """
+    video_id = YoutubeIE.get_temp_id(link)
+    if not video_id:
+        raise YouTubeError("I can only play links to YouTube videos.")
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _find_title(url: str) -> str:
+    query = urllib.parse.urlencode({"url": url, "format": "json"})
+    try:
+        with urllib.request.urlopen(
+            f"https://www.youtube.com/oembed?{query}", timeout=10
+        ) as response:
+            return json.load(response)["title"]
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404):
+            raise YouTubeError("I couldn't find that video.") from error
+    except OSError:
+        logger.warning("Couldn't look up the title of %s", url, exc_info=True)
+    # Some videos don't share their title, but may still play
+    return "Unknown title"
+
+
+def find_stream(url: str, clients: tuple[str, ...] = CLIENTS) -> Stream:
+    """Finds a video's audio stream, and checks that YouTube will serve all of it.
+
+    Takes up to 10 seconds or so and blocks, so don't call it from async code. The stream
+    stops working after about 6 hours.
+    """
+    for client in clients:
+        try:
+            with yt_dlp.YoutubeDL(_options(client)) as ydl:
+                info: dict[str, Any] = ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError:
+            # yt-dlp has already logged the reason
+            logger.warning("YouTube client %s couldn't load %s", client, url)
+            continue
+
+        stream = Stream(
+            url=info["url"], http_headers=info["http_headers"], client=client
+        )
+        try:
+            _verify(stream, info.get("available_at") or 0, info.get("filesize"))
+        except OSError as error:
+            logger.warning(
+                "YouTube client %s refused to stream %s: %s", client, url, error
+            )
+            continue
+
+        return stream
+
+    logger.error("No YouTube client could play %s", url)
+    raise YouTubeError("YouTube wouldn't let me play that video.")
+
+
+def _verify(stream: Stream, available_at: float, size_bytes: int | None) -> None:
     """Raises OSError if YouTube refuses to serve the start or end of the stream."""
     # YouTube can refuse a stream for the first few seconds, while a viewer would see an ad.
     # It often opens earlier than promised, so keep trying until then.
     while True:
         try:
-            _fetch(track, 0)
+            _fetch(stream, 0)
             break
         except urllib.error.HTTPError:
             if time.time() > available_at:
@@ -125,7 +147,7 @@ def _verify(track: Track, available_at: float, size_bytes: int | None) -> None:
 
     # Without a valid PO token, some clients serve the first minute and refuse the rest
     if size_bytes:
-        _fetch(track, max(size_bytes - 65536, 0))
+        _fetch(stream, max(size_bytes - 65536, 0))
 
 
 def _options(client: str) -> dict[str, Any]:
@@ -149,11 +171,11 @@ def _options(client: str) -> dict[str, Any]:
     return options
 
 
-def _fetch(track: Track, start: int, length: int = 65536) -> None:
+def _fetch(stream: Stream, start: int, length: int = 65536) -> None:
     """Downloads a small piece of the stream, raising HTTPError if YouTube refuses."""
     byte_range = f"bytes={start}-{start + length - 1}"
     request = urllib.request.Request(
-        track.stream_url, headers={**track.http_headers, "Range": byte_range}
+        stream.url, headers={**stream.http_headers, "Range": byte_range}
     )
     with urllib.request.urlopen(request, timeout=15) as response:
         response.read()
@@ -161,9 +183,10 @@ def _fetch(track: Track, start: int, length: int = 65536) -> None:
 
 def _check(query: str, clients: tuple[str, ...]) -> None:
     started = time.monotonic()
-    track = find_track(query, clients)
-    print(f"Found:  {track.title} ({track.url})")
-    print(f"Client: {track.client}")
+    song = find_song(query)
+    print(f"Found:  {song.title} ({song.url})")
+    stream = find_stream(song.url, clients)
+    print(f"Client: {stream.client}")
     print(f"Stream: OK, ready to play after {time.monotonic() - started:.1f}s")
 
 
